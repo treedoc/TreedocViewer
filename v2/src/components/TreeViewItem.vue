@@ -33,6 +33,7 @@ const props = defineProps<{
   tnode: TDNode
   currentLevel: number
   expandState: ExpandState
+  jsonRootLabel?: boolean
   filterQuery?: string
   filterOptions?: FilterOptions
   ancestorMatched?: boolean
@@ -72,6 +73,7 @@ const childAncestorMatched = computed(() => {
 })
 
 const highlightedKey = computed(() => {
+  if (props.jsonRootLabel) return '{}'
   const key = rawNode.value.key
   if (!key) return key
   if (!props.filterQuery) return escapeHtml(key)
@@ -138,13 +140,17 @@ function copyPath() {
 }
 
 // Button definitions for the hover button bar
-const nodeButtons: HoverButton[] = [
+const nodeButtons = computed<HoverButton[]>(() => [
+  { id: 'open-node', icon: 'pi-sitemap', title: 'Open node in viewer', visible: props.jsonRootLabel === true },
   { id: 'copy-path', icon: 'pi-link', title: 'Copy path', variant: 'link' },
   { id: 'copy-node', icon: 'pi-copy', title: 'Copy node', variant: 'copy' }
-]
+])
 
 function handleNodeButtonClick(buttonId: string) {
   switch (buttonId) {
+    case 'open-node':
+      handleNodeClick()
+      break
     case 'copy-path':
       copyPath()
       break
@@ -233,13 +239,21 @@ defineExpose({ selectNode, tnode: rawNode, selected })
         @mouseenter="isHovered = true"
         @mouseleave="isHovered = false"
       >
-        <span class="toggle-icon" :class="{ opened: open }">
+        <button
+          type="button"
+          class="toggle-icon"
+          :class="{ opened: open }"
+          :aria-expanded="open"
+          :aria-label="open ? 'Collapse node' : 'Expand node'"
+          @click.stop="toggleOpen"
+        >
           <i class="pi pi-chevron-right"></i>
-        </span>
+        </button>
         <a 
           href="#" 
           class="node-key" 
-          :class="{ selected }"
+          :class="{ selected, 'json-root-key': jsonRootLabel }"
+          :aria-label="jsonRootLabel ? 'Open JSON node' : undefined"
           @click.stop.prevent="handleNodeClick"
           v-html="highlightedKey"
         ></a>
@@ -302,6 +316,26 @@ defineExpose({ selectNode, tnode: rawNode, selected })
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
 }
 
+/* Compact form when a tree is embedded in a table cell (see TableView.vue) */
+.tree-item.cell-tree {
+  margin-left: 0;
+  font-size: 0.85rem;
+  white-space: var(--cell-tree-whitespace, pre-wrap);
+  overflow-wrap: anywhere;
+}
+
+.tree-item.cell-tree .tree-node {
+  white-space: inherit;
+}
+
+.tree-item.cell-tree .toggle-icon {
+  flex-shrink: 0;
+}
+
+.tree-item.cell-tree .leaf-node > .simple-value {
+  min-width: 0;
+}
+
 .tree-node {
   white-space: nowrap;
 }
@@ -326,6 +360,10 @@ defineExpose({ selectNode, tnode: rawNode, selected })
   justify-content: center;
   width: 16px;
   height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
   color: var(--tdv-text-muted);
   transition: transform 0.15s;
 }
@@ -347,6 +385,11 @@ defineExpose({ selectNode, tnode: rawNode, selected })
 .node-key:hover {
   color: var(--tdv-primary-light);
   text-decoration: underline;
+}
+
+.json-root-key {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .node-key.selected {

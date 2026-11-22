@@ -17,6 +17,11 @@ import Button from 'primevue/button'
 
 const SIZE_LIMIT_FOR_READONLY = 10_000_000
 const SIZE_LIMIT_FOR_CODE_VIEW = 1000_000
+// Rendering multi-MB text in the narrow source pane forces Chrome to lay out
+// hundreds of thousands of wrapped lines (one 10MB preview produced a
+// 13,000,000px tall <pre>), which can block the page for seconds. Keep the
+// read-only preview bounded; the full text is still available via Copy/Save As.
+const READONLY_PREVIEW_LIMIT = 200_000
 
 const store = useTreeStore()
 const themeStore = useThemeStore()
@@ -103,11 +108,11 @@ const extensions = computed(() => {
 const editorKey = computed(() => `editor-${isDarkMode.value ? 'dark' : 'light'}`)
 
 const isReadonly = computed(() => rawText.value.length > SIZE_LIMIT_FOR_READONLY)
-const shouldUseCodeView = computed(() => codeView.value)
+const shouldUseCodeView = computed(() => codeView.value && !isReadonly.value)
 
 const truncatedText = computed(() => {
-  if (rawText.value.length > SIZE_LIMIT_FOR_READONLY) {
-    return rawText.value.substring(0, SIZE_LIMIT_FOR_READONLY) + '\n... (truncated)'
+  if (isReadonly.value) {
+    return rawText.value.substring(0, READONLY_PREVIEW_LIMIT) + '\n... (preview truncated)'
   }
   return rawText.value
 })
@@ -256,9 +261,12 @@ function saveAs() {
           offLabel="Text"
           onIcon="pi pi-code"
           offIcon="pi pi-align-left"
-          v-tooltip.top="rawText.length > SIZE_LIMIT_FOR_CODE_VIEW 
-            ? 'Large file (' + (rawText.length / 1000).toFixed(0) + 'KB) - Code view may be slow' 
-            : 'Toggle syntax highlighting'"
+          :disabled="isReadonly"
+          v-tooltip.top="isReadonly
+            ? 'Code view is disabled for files over ' + (SIZE_LIMIT_FOR_READONLY / 1_000_000) + 'MB'
+            : rawText.length > SIZE_LIMIT_FOR_CODE_VIEW
+              ? 'Large file (' + (rawText.length / 1000).toFixed(0) + 'KB) - Code view may be slow'
+              : 'Toggle syntax highlighting'"
         />
         <span v-if="isReadonly" class="readonly-badge">
           <i class="pi pi-lock"></i> Read-only ({{ (rawText.length / 1_000_000).toFixed(1) }}MB)
@@ -287,7 +295,11 @@ function saveAs() {
       <div v-else class="readonly-view">
         <div class="readonly-notice">
           <i class="pi pi-info-circle"></i>
-          Text size is {{ (rawText.length / 1_000_000).toFixed(1) }}MB, shown in read-only mode for performance
+          <span>
+            Text size is {{ (rawText.length / 1_000_000).toFixed(1) }}MB. Showing the first
+            {{ (READONLY_PREVIEW_LIMIT / 1000).toFixed(0) }}KB for performance — use Copy or Save As
+            to get the full text.
+          </span>
         </div>
         <pre class="readonly-content">{{ truncatedText }}</pre>
       </div>

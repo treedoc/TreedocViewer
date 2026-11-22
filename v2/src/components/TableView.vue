@@ -3,7 +3,7 @@ import { ref, computed, watch, reactive, toRaw, shallowRef, onBeforeUnmount, nex
 import type { TDNode } from 'treedoc'
 import { TDNodeType, TDJSONWriter, TDJSONWriterOption } from 'treedoc'
 import DataTable from 'primevue/datatable'
-import type { DataTableSortEvent } from 'primevue/datatable'
+import type { DataTableColumnResizeEndEvent, DataTableSortEvent } from 'primevue/datatable'
 import PVColumn from 'primevue/column'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -14,6 +14,7 @@ import { storeToRefs } from 'pinia'
 import JsonPath from './JsonPath.vue'
 import ExpandControl from './ExpandControl.vue'
 import SimpleValue from './SimpleValue.vue'
+import TreeViewItem from './TreeViewItem.vue'
 import ColumnFilterDialog from './ColumnFilterDialog.vue'
 import ColumnSelector from './ColumnSelector.vue'
 import ExtendFieldDialog from './ExtendFieldDialog.vue'
@@ -31,7 +32,6 @@ import {
   getCellValue, 
   getCellNode, 
   isComplexValue, 
-  getComplexValueSummary,
   copyCellValue,
   copyTableData,
   type TableCopyFormat,
@@ -44,6 +44,7 @@ import { getValueColorStyle, applyValueColorsFromColumns } from '@/utils/ValueCo
 import { TableDataProcessor, type TableRow as ProcessorTableRow, type ProcessingConfig } from '@/utils/TableDataProcessor'
 import { ColumnManager, type TableColumn as ManagerTableColumn } from '@/utils/ColumnManager'
 import { isFilterActive, isFilterDisabled, clearFilterFields } from '@/utils/FieldQueryUtils'
+import { estimateColumnWidth, fitColumnWidths, MIN_COLUMN_WIDTH, sampleColumnRows, type ColumnWidth } from '@/utils/TableColumnWidths'
 
 const logger = new Logger('TableView')
 const COL_VALUE = '@value'
@@ -51,14 +52,10 @@ const COL_NO = '#'
 const COL_KEY = '@key'
 const CHART_TIME_RANGE_MARKER = '/*tdv_chart_time_range*/'
 const LARGE_RENDER_THRESHOLD = 2 * 1024 * 1024
+const CELL_ACTION_HOVER_DELAY_MS = 500
 
 const STORAGE_KEY_JS_QUERY = 'tdv_recent_js_queries'
 const STORAGE_KEY_EXTENDED_FIELDS = 'tdv_recent_extended_fields'
-const COLUMN_WIDTH_SAMPLE_ROWS = 20
-const COLUMN_WIDTH_SAMPLE_CHARS = 120
-const COLUMN_WIDTH_MIN_PX = 40
-const COLUMN_WIDTH_MAX_WEIGHT_PX = 360
-const COLUMN_WIDTH_CELL_PADDING_PX = 32
 
 const props = defineProps<{
   title?: string
@@ -115,6 +112,18 @@ const { textWrap, maxPane, processingPhase } = storeToRefs(store)
 const localSelectedNode = shallowRef<TDNode | null>(null)
 
 const tableViewRootRef = ref<HTMLElement | null>(null)
+const tableContentRef = ref<HTMLElement | null>(null)
+const tablePaneWidth = ref(0)
+
+watch(tableContentRef, (element, _, onCleanup) => {
+  if (!element) return
+  const scroller = element.querySelector<HTMLElement>('.p-datatable-table-container') ?? element
+  const measureWidth = () => { tablePaneWidth.value = scroller.clientWidth }
+  measureWidth()
+  const observer = new ResizeObserver(measureWidth)
+  observer.observe(scroller)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const expandControlRef = ref<InstanceType<typeof ExpandControl>>()
 const isColumnExpanded = ref(false)
 const showAdvancedQuery = ref(false)
@@ -179,7 +188,7 @@ let hoverTargetEvent: MouseEvent | null = null
 const columnSelectorRef = ref<InstanceType<typeof ColumnSelector> | null>(null)
 const columnVisibility = ref<ColumnVisibility[]>([])
 const copyMenuRef = ref<InstanceType<typeof Menu> | null>(null)
-const columnWidthOverrides = ref<Record<string, number>>({})
+const columnWidthOverrides = ref(new Map<string, number>())
 
 // File input for open file in fullscreen mode
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -249,7 +258,8 @@ interface TableRow {
 }
 
 const columns = ref<TableColumn[]>([])
-const tableData = ref<TableRow[]>([])
+// Rows are rebuilt as a batch. Only the replacement needs to be reactive.
+const tableData = shallowRef<TableRow[]>([])
 // Building the table clears the current rows before repopulating them. Keep the
 // empty state useful during that short rendering window instead of flashing
 // "No data available" while the chart/table is being laid out.
@@ -285,11 +295,9 @@ watch(columns, (cols) => {
     visible: c.visible,
   }))
   const fields = new Set(cols.map(c => c.field))
-  const nextOverrides: Record<string, number> = {}
-  for (const [field, width] of Object.entries(columnWidthOverrides.value)) {
-    if (fields.has(field)) nextOverrides[field] = width
+  for (const field of columnWidthOverrides.value.keys()) {
+    if (!fields.has(field)) columnWidthOverrides.value.delete(field)
   }
-  columnWidthOverrides.value = nextOverrides
 }, { deep: true })
 
 // Computed to get current column's extendedFields for ExtendFieldDialog
@@ -325,6 +333,7 @@ const tableSelection = ref<TableSelection | null>(null)
 const isDraggingSelection = ref(false)
 const suppressNextCellClick = ref(false)
 const hoveredCell = ref<{ rowIndex: number, field: string } | null>(null)
+let cellActionTimer: ReturnType<typeof setTimeout> | undefined
 
 const normalizedSelection = computed(() => {
   const selection = tableSelection.value
@@ -539,13 +548,6 @@ const rawSelectedNode = computed(() => {
 })
 
 function hideColumn(field: string) {
-  captureColumnWidthsBeforeVisibilityChange(
-    columns.value.map(c => ({
-      field: c.field,
-      visible: c.field === field ? false : c.visible,
-    }))
-  )
-
   const col = columns.value.find(c => c.field === field)
   if (col) {
     col.visible = false
@@ -557,69 +559,7 @@ function hideColumn(field: string) {
   }
 }
 
-function getRenderedTableWidth(): number {
-  const root = tableViewRootRef.value
-  if (!root) return 0
-  const table = root.querySelector('.table-content .p-datatable-table, .table-content table') as HTMLElement | null
-  return table?.getBoundingClientRect().width ?? 0
-}
-
-function getTableContentWidth(): number {
-  const root = tableViewRootRef.value
-  if (!root) return 0
-  const content = root.querySelector('.table-content') as HTMLElement | null
-  return content?.getBoundingClientRect().width ?? 0
-}
-
-function isRenderedTableWiderThanContent(): boolean {
-  const tableWidth = getRenderedTableWidth()
-  const contentWidth = getTableContentWidth()
-  return tableWidth > 0 && contentWidth > 0 && tableWidth > contentWidth + 1
-}
-
-function getRenderedColumnWidths(): Record<string, number> {
-  const root = tableViewRootRef.value
-  if (!root) return {}
-
-  const headerCells = Array.from(root.querySelectorAll('.table-content .p-datatable-thead > tr > th')) as HTMLElement[]
-  const result: Record<string, number> = {}
-
-  visibleColumns.value.forEach((col, index) => {
-    const width = headerCells[index]?.getBoundingClientRect().width
-    if (width && Number.isFinite(width)) {
-      result[col.field] = Math.max(COLUMN_WIDTH_MIN_PX, Math.round(width))
-    }
-  })
-
-  return result
-}
-
-function captureColumnWidthsBeforeVisibilityChange(nextColumns: Pick<ColumnVisibility, 'field' | 'visible'>[]) {
-  const nextVisible = new Map(nextColumns.map(col => [col.field, col.visible]))
-  const removedVisibleColumn = visibleColumns.value.some(col => nextVisible.get(col.field) === false)
-  if (!removedVisibleColumn || !isRenderedTableWiderThanContent()) return
-
-  const renderedWidths = getRenderedColumnWidths()
-  const nextOverrides: Record<string, number> = { ...columnWidthOverrides.value }
-
-  for (const col of columns.value) {
-    if (!nextVisible.get(col.field)) {
-      delete nextOverrides[col.field]
-      continue
-    }
-
-    const renderedWidth = renderedWidths[col.field]
-    if (renderedWidth) {
-      nextOverrides[col.field] = renderedWidth
-    }
-  }
-
-  columnWidthOverrides.value = nextOverrides
-}
-
 function updateColumnVisibility(cols: ColumnVisibility[]) {
-  captureColumnWidthsBeforeVisibilityChange(cols)
-
   for (const col of cols) {
     const found = columns.value.find(c => c.field === col.field)
     if (found) {
@@ -950,90 +890,40 @@ const filteredData = computed(() => {
   return data as TableRow[]
 })
 
-function getColumnSampleText(row: TableRow, field: string): string {
-  const value = row[field]
-  if (value && typeof value === 'object' && 'type' in value) {
-    const node = value as TDNode
-    if (node.type === TDNodeType.SIMPLE) {
-      return String(node.value ?? '')
-    }
-    return `${node.children?.length ?? 0} items`
-  }
-  return getCellValue(row, field)
-}
-
-function estimateTextWidth(text: string): number {
-  const sample = text.length > COLUMN_WIDTH_SAMPLE_CHARS
-    ? text.substring(0, COLUMN_WIDTH_SAMPLE_CHARS)
-    : text
-  let width = 0
-
-  for (let i = 0; i < sample.length; i++) {
-    const code = sample.charCodeAt(i)
-    if (code <= 0x20) {
-      width += 4
-    } else if (code >= 0x4e00 && code <= 0x9fff) {
-      width += 13
-    } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39)) {
-      width += 8
-    } else if (code > 0x7f) {
-      width += 10
-    } else {
-      width += 7
-    }
-  }
-
-  return width + COLUMN_WIDTH_CELL_PADDING_PX
-}
-
-interface ColumnWidthLayout {
-  tableStyle: string
-  columnStyles: Record<string, { width: string; minWidth: string }>
-}
-
-const columnWidthLayout = computed<ColumnWidthLayout>(() => {
+const columnWidthSpecs = computed<ColumnWidth[]>(() => {
+  const sample = sampleColumnRows(tableData.value)
   const cols = visibleColumns.value
-  if (cols.length === 0) {
-    return { tableStyle: 'width: 100%; min-width: 100%; table-layout: fixed', columnStyles: {} }
-  }
-
-  const sampleRows = filteredData.value.slice(0, COLUMN_WIDTH_SAMPLE_ROWS)
-  const weights = new Map<string, number>()
-
-  for (const col of cols) {
-    const overrideWidth = columnWidthOverrides.value[col.field]
-    if (overrideWidth && Number.isFinite(overrideWidth)) {
-      weights.set(col.field, Math.max(overrideWidth, COLUMN_WIDTH_MIN_PX))
-    } else {
-      let width = estimateTextWidth(col.header)
-      for (const row of sampleRows) {
-        width = Math.max(
-          width,
-          estimateTextWidth(getColumnSampleText(row, col.field))
-        )
-      }
-      weights.set(col.field, Math.min(Math.max(width, COLUMN_WIDTH_MIN_PX), COLUMN_WIDTH_MAX_WEIGHT_PX))
-    }
-  }
-
-  const total = Array.from(weights.values()).reduce((sum, width) => sum + width, 0) || 1
-  const columnStyles: Record<string, { width: string; minWidth: string }> = {}
-  for (const col of cols) {
-    const weight = weights.get(col.field) ?? COLUMN_WIDTH_MIN_PX
-    columnStyles[col.field] = {
-      width: `${Math.round(weight)}px`,
-      minWidth: `${COLUMN_WIDTH_MIN_PX}px`,
-    }
-  }
-
-  return {
-    tableStyle: `width: max(100%, ${Math.round(total)}px); min-width: max(100%, ${Math.round(total)}px); table-layout: fixed`,
-    columnStyles,
-  }
+  const derivedSample = cols.some(col => col.isDerived) ? sampleColumnRows(filteredData.value) : []
+  return cols.map(col => {
+    const override = columnWidthOverrides.value.get(col.field)
+    if (override !== undefined) return { minimum: override, preferred: override, kind: 'manual' }
+    const kind = col.field === COL_NO ? 'row-number' : col.field === COL_KEY ? 'key' : 'value'
+    return estimateColumnWidth(col.field, col.header, kind, col.isDerived ? derivedSample : sample, tableData.value.length)
+  })
 })
 
-function getColumnWidthStyle(col: TableColumn): { width: string; minWidth: string } | undefined {
-  return columnWidthLayout.value.columnStyles[col.field]
+const columnWidthLayout = computed(() => {
+  const widths = fitColumnWidths(columnWidthSpecs.value, tablePaneWidth.value)
+  const total = widths.reduce((sum, width) => sum + width, 0)
+  const styles = new Map(visibleColumns.value.map((col, index) => {
+    const width = widths[index]
+    return [col.field, {
+      // PrimeVue also writes indexed width rules after a drag. Use the width
+      // stored by field so hiding a column does not shift those rules to its neighbor.
+      width: width + 'px !important',
+      maxWidth: width + 'px !important',
+      minWidth: MIN_COLUMN_WIDTH + 'px',
+    }] as const
+  }))
+  return { tableStyle: total > 0 ? '--tdv-table-width: ' + total + 'px' : '', styles }
+})
+
+function onColumnResizeEnd({ element, delta }: DataTableColumnResizeEndEvent) {
+  if (!(element instanceof HTMLTableCellElement) || typeof delta !== 'number' || !Number.isFinite(delta)) return
+  const field = visibleColumns.value[element.cellIndex]?.field
+  if (field !== undefined && delta !== 0) {
+    columnWidthOverrides.value.set(field, Math.max(MIN_COLUMN_WIDTH, element.offsetWidth + delta))
+  }
 }
 
 function normalizeSortValue(value: any): any {
@@ -1169,14 +1059,13 @@ function onCellMouseDown(event: MouseEvent, rowIndex: number, field: string) {
   if (colIndex < 0) return
 
   const mode = getSelectionModeForField(field)
-  const endCol = getSelectionEndCol(mode, colIndex)
   if (event.shiftKey && tableSelection.value) {
     tableSelection.value = {
       ...tableSelection.value,
       mode,
       startCol: mode === 'row' ? 0 : tableSelection.value.startCol,
       endRow: rowIndex,
-      endCol,
+      endCol: getSelectionEndCol(mode, colIndex),
       cursorCol: colIndex,
     }
     isDraggingSelection.value = false
@@ -1186,18 +1075,22 @@ function onCellMouseDown(event: MouseEvent, rowIndex: number, field: string) {
     return
   }
 
+  selectSingleCell(rowIndex, colIndex, mode)
+  isDraggingSelection.value = true
+  suppressNextCellClick.value = false
+  event.preventDefault()
+  window.addEventListener('mouseup', finishSelectionDrag)
+}
+
+function selectSingleCell(rowIndex: number, colIndex: number, mode: TableSelectionMode) {
   tableSelection.value = {
     mode,
     startRow: rowIndex,
     endRow: rowIndex,
     startCol: mode === 'row' ? 0 : colIndex,
-    endCol,
+    endCol: getSelectionEndCol(mode, colIndex),
     cursorCol: colIndex,
   }
-  isDraggingSelection.value = true
-  suppressNextCellClick.value = false
-  event.preventDefault()
-  window.addEventListener('mouseup', finishSelectionDrag)
 }
 
 function onTableMouseDown(event: MouseEvent) {
@@ -1270,13 +1163,17 @@ function onTableMouseOver(event: MouseEvent) {
 }
 
 function onCellMouseEnterForActions(rowIndex: number, field: string) {
-  hoveredCell.value = { rowIndex, field }
+  clearCellActionHover()
+  cellActionTimer = setTimeout(() => {
+    cellActionTimer = undefined
+    hoveredCell.value = { rowIndex, field }
+  }, CELL_ACTION_HOVER_DELAY_MS)
 }
 
-function onCellMouseLeaveForActions(rowIndex: number, field: string) {
-  if (hoveredCell.value?.rowIndex === rowIndex && hoveredCell.value.field === field) {
-    hoveredCell.value = null
-  }
+function clearCellActionHover() {
+  clearTimeout(cellActionTimer)
+  cellActionTimer = undefined
+  hoveredCell.value = null
 }
 
 function isCellHovered(rowIndex: number, field: string): boolean {
@@ -1284,10 +1181,26 @@ function isCellHovered(rowIndex: number, field: string): boolean {
 }
 
 function onCellClick(event: MouseEvent) {
-  if (!suppressNextCellClick.value) return
-  event.preventDefault()
-  event.stopPropagation()
-  suppressNextCellClick.value = false
+  if (suppressNextCellClick.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    suppressNextCellClick.value = false
+    return
+  }
+
+  // A compact cell may be mostly text. A plain click can still anchor a
+  // cell range while a text drag or link keeps its native behavior.
+  const target = event.target
+  if (event.detail !== 1 || event.shiftKey || !(target instanceof HTMLElement) ||
+      !isNativeTextSelectionTarget(target) || target.closest('a') ||
+      window.getSelection()?.isCollapsed === false) return
+
+  const cell = getSelectionCellFromEvent(event)
+  if (!cell) return
+  const colIndex = getVisibleColumnIndex(cell.field)
+  if (colIndex < 0) return
+  tableViewRootRef.value?.focus()
+  selectSingleCell(cell.rowIndex, colIndex, getSelectionModeForField(cell.field))
 }
 
 function clampSelectionRow(rowIndex: number): number {
@@ -1463,32 +1376,6 @@ function getExtValue(val: any): any {
   return cleanInternalKeys(val)
 }
 
-// Add extended object to row, handling spread notation (keys ending with _)
-function addExtObject(key: string, val: any, row: TableRow) {
-  if (key.endsWith('_') && val) {
-    // Spread the children
-    if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) {
-        const field = key + i
-        addColumn(field, field, true)
-        row[field] = getExtValue(val[i])
-      }
-      return
-    } else if (typeof val === 'object') {
-      for (const k of Object.keys(val)) {
-        if (k.startsWith('$$')) continue
-        const field = key + k
-        addColumn(field, field, true)
-        row[field] = getExtValue(val[k])
-      }
-      return
-    }
-  }
-  // Regular field
-  addColumn(key, key, true)
-  row[key] = getExtValue(val)
-}
-
 // Persistent column visibility from saved state (survives until derived columns are processed)
 const savedColumnVisibility = ref<Map<string, boolean> | null>(null)
 // Temporary column order for reordering during rebuild
@@ -1497,29 +1384,11 @@ let savedColumnOrder: string[] | null = null
 // Persistent preset column order for derived columns positioning
 const presetColumnOrder = ref<string[] | null>(null)
 
-function addColumn(field: string, header: string, isExtended: boolean = false) {
-  if (!columns.value.find(c => c.field === field)) {
-    // Check if we have saved visibility for this column
-    const visible = savedColumnVisibility.value?.get(field) ?? true
-    columns.value.push({
-      field,
-      header: isExtended ? `⊕${header}` : header,
-      sortable: true,
-      filterable: true,
-      visible,
-    })
-  }
-}
-
-let isBuilding = false
-
 function buildTable(node: TDNode | null, restoreState = true) {
   isRendering.value = true
-  isBuilding = true
   try {
     buildTableInternal(node, restoreState)
   } finally {
-    isBuilding = false
     finishRendering()
   }
 }
@@ -1604,16 +1473,10 @@ function buildTableInternal(node: TDNode | null, restoreState = true) {
   const isArray = node.type === TDNodeType.ARRAY
   const keyCol = isArray ? COL_NO : COL_KEY
   
-  // Add key column (use saved visibility if available)
-  const keyColVisible = savedColumnVisibility.value?.get(keyCol) ?? true
-  columns.value.push({
-    field: keyCol,
-    header: keyCol,
-    sortable: true,
-    filterable: true,
-    visible: keyColVisible,
-  })
-  
+  const nextColumns = new Map<string, TableColumn>()
+  const nextRows: TableRow[] = []
+  addColumn(nextColumns, keyCol)
+
   // Create extended fields evaluator
   const extFunc = createExtendedFieldsFunc(extendedFields.value)
   
@@ -1628,30 +1491,12 @@ function buildTableInternal(node: TDNode | null, restoreState = true) {
       // Expand child properties as columns
       for (const grandChild of child.children) {
         const field = grandChild.key!
-        if (!columns.value.find(c => c.field === field)) {
-          const visible = savedColumnVisibility.value?.get(field) ?? true
-          columns.value.push({
-            field,
-            header: field,
-            sortable: true,
-            filterable: true,
-            visible,
-          })
-        }
+        addColumn(nextColumns, field)
         row[field] = grandChild
       }
     } else {
       // Just add value column
-      if (!columns.value.find(c => c.field === COL_VALUE)) {
-        const visible = savedColumnVisibility.value?.get(COL_VALUE) ?? true
-        columns.value.push({
-          field: COL_VALUE,
-          header: COL_VALUE,
-          sortable: true,
-          filterable: true,
-          visible,
-        })
-      }
+      addColumn(nextColumns, COL_VALUE)
       row[COL_VALUE] = child
     }
     
@@ -1661,7 +1506,7 @@ function buildTableInternal(node: TDNode | null, restoreState = true) {
         const obj = child.toObject(true, true)
         const ext = extFunc(obj)
         for (const k in ext) {
-          addExtObject(k, ext[k], row)
+          addExtObject(k, ext[k], row, nextColumns)
         }
       } catch (e) {
         console.error('Error evaluating extended fields:', extendedFields.value)
@@ -1669,36 +1514,65 @@ function buildTableInternal(node: TDNode | null, restoreState = true) {
       }
     }
     
-    tableData.value.push(row)
+    nextRows.push(row)
   }
   
   // Reorder columns to match saved order (for non-restore rebuilds)
-  if (savedColumnOrder && savedColumnOrder.length > 0) {
-    const currentColumnsMap = new Map(columns.value.map(c => [c.field, c]))
-    const reorderedColumns: typeof columns.value = []
-    
-    // First, add columns in saved order (if they exist)
+  const orderedColumns: TableColumn[] = []
+  if (savedColumnOrder) {
     for (const field of savedColumnOrder) {
-      const col = currentColumnsMap.get(field)
+      const col = nextColumns.get(field)
       if (col) {
-        reorderedColumns.push(col)
-        currentColumnsMap.delete(field)
+        orderedColumns.push(col)
+        nextColumns.delete(field)
       }
     }
-    
-    // Then, append any new columns that weren't in saved order
-    for (const col of currentColumnsMap.values()) {
-      reorderedColumns.push(col)
-    }
-    
-    columns.value = reorderedColumns
   }
-  
+  columns.value = orderedColumns.concat(Array.from(nextColumns.values()))
+  tableData.value = nextRows
+
   // Clear saved order after build is complete (visibility is kept for derived columns)
   savedColumnOrder = null
   
   // Note: columnVisibility is auto-updated by the watcher on columns
   // savedColumnVisibility is NOT cleared here - it's kept for derived columns in filteredData
+}
+
+// Add extended object to row, handling spread notation (keys ending with _)
+function addExtObject(key: string, val: any, row: TableRow, nextColumns: Map<string, TableColumn>) {
+  if (key.endsWith('_') && val) {
+    // Spread the children
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) {
+        const field = key + i
+        addColumn(nextColumns, field, true)
+        row[field] = getExtValue(val[i])
+      }
+      return
+    } else if (typeof val === 'object') {
+      for (const k of Object.keys(val)) {
+        if (k.startsWith('$$')) continue
+        const field = key + k
+        addColumn(nextColumns, field, true)
+        row[field] = getExtValue(val[k])
+      }
+      return
+    }
+  }
+  // Regular field
+  addColumn(nextColumns, key, true)
+  row[key] = getExtValue(val)
+}
+
+function addColumn(nextColumns: Map<string, TableColumn>, field: string, isExtended = false) {
+  if (nextColumns.has(field)) return
+  nextColumns.set(field, {
+    field,
+    header: isExtended ? '⊕' + field : field,
+    sortable: true,
+    filterable: true,
+    visible: savedColumnVisibility.value?.get(field) ?? true,
+  })
 }
 
 function nodeClicked(path: string[]) {
@@ -2073,6 +1947,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('mousemove', updateChartHeightResize)
   window.removeEventListener('mouseup', stopChartHeightResize)
   clearJsQueryDebounceTimer()
+  clearCellActionHover()
   if (renderingFrame !== null) cancelAnimationFrame(renderingFrame)
   saveCurrentTableState()
 })
@@ -2108,16 +1983,14 @@ watch(
   { immediate: true }
 )
 
-watch(isColumnExpanded, () => {
-  if (isBuilding) return
-  // logger.log(`isColumnExpanded changed: ${isColumnExpanded.value}`)
+function toggleColumnExpansion() {
+  isColumnExpanded.value = !isColumnExpanded.value
   const node = localSelectedNode.value
   if (node) {
     saveCurrentTableState()
     buildTable(toRaw(node), false)
   }
-  // logger.log(`isColumnExpanded changed end`)
-})
+}
 
 defineExpose({ onKeyPress, applyPreset })
 
@@ -2202,7 +2075,7 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
           size="small"
           :severity="isColumnExpanded ? 'primary' : 'secondary'"
           text
-          @click="isColumnExpanded = !isColumnExpanded"
+          @click="toggleColumnExpansion"
           v-tooltip.top="'Expand children as columns'"
         />
         
@@ -2444,6 +2317,7 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
     />
     
     <div
+      ref="tableContentRef"
       class="table-content"
       :class="{ 'selection-dragging': isDraggingSelection }"
       @mousedown="onTableMouseDown"
@@ -2454,6 +2328,7 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
         :sortField="sortField"
         :sortOrder="sortOrder"
         @sort="onSort"
+        @column-resize-end="onColumnResizeEnd"
         lazy
         removableSort
         stripedRows
@@ -2469,9 +2344,7 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
           :key="col.field"
           :field="col.field"
           :sortable="col.sortable"
-          :style="getColumnWidthStyle(col)"
-          :headerStyle="getColumnWidthStyle(col)"
-          :bodyStyle="getColumnWidthStyle(col)"
+          :style="columnWidthLayout.styles.get(col.field)"
         >
           <template #header="{ column }">
             <div 
@@ -2505,7 +2378,7 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
               :style="getCellColorStyle(data, col.field)"
               @click.capture="onCellClick"
               @mouseenter="onCellMouseEnterForActions(index, col.field)"
-              @mouseleave="onCellMouseLeaveForActions(index, col.field)"
+              @mouseleave="clearCellActionHover"
             >
               <div class="cell-wrapper">
                 <div class="cell-content">
@@ -2521,17 +2394,15 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
                     </a>
                   </template>
                   <template v-else-if="isComplexValue(data, col.field)">
-                    <a 
-                      href="#" 
-                      class="complex-value-link selectable-cell-text"
-                      :draggable="false"
-                      @mousedown="onCellTextMouseDown"
-                      @click.prevent="nodeClicked(['', ...getCellNode(data, col.field)!.path])"
-                    >
-                      <span class="complex-value-summary" :style="{ whiteSpace: whiteSpaceStyle }">
-                        {{ getComplexValueSummary(data, col.field) }}
-                      </span>
-                    </a>
+                    <TreeViewItem
+                      class="cell-tree"
+                      :tnode="getCellNode(data, col.field)!"
+                      json-root-label
+                      :current-level="0"
+                      :expand-state="expandState"
+                      :style="{ '--cell-tree-whitespace': whiteSpaceStyle }"
+                      @node-clicked="nodeClicked($event)"
+                    />
                   </template>
                   <template v-else-if="getCellNode(data, col.field)">
                     <a 
@@ -2812,6 +2683,8 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
 }
 
 .table-content :deep(.p-datatable) {
+  --p-datatable-header-cell-sm-padding: 4px;
+  --p-datatable-body-cell-sm-padding: 3px 4px;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2821,6 +2694,13 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
 .table-content :deep(.p-datatable-table-container) {
   flex: 1;
   min-height: 0;
+}
+
+.table-content :deep(.p-datatable-table) {
+  /* Keep the table at the allocated width even after PrimeVue updates its inline width. */
+  width: max(100%, var(--tdv-table-width, 0px)) !important;
+  min-width: 0 !important;
+  table-layout: fixed;
 }
 
 .table-content :deep(.p-paginator) {
@@ -2922,21 +2802,11 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
   color: var(--tdv-key);
   text-decoration: none;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .key-link:hover {
   color: var(--tdv-primary);
-  text-decoration: underline;
-}
-
-.complex-value-link {
-  color: var(--tdv-primary);
-  cursor: pointer;
-  text-decoration: none;
-}
-
-.complex-value-link:hover {
-  color: var(--tdv-primary-light);
   text-decoration: underline;
 }
 
@@ -2947,19 +2817,6 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
 
 .cell-link:hover {
   text-decoration: underline;
-}
-
-.complex-value-summary {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.8rem;
-  background: var(--tdv-selection-bg);
-  padding: 2px 6px;
-  border-radius: 4px;
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  /* white-space is controlled by inline style via whiteSpaceStyle computed property */
 }
 
 .simple-cell-value {
@@ -3071,7 +2928,6 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
 .cell-wrapper {
   display: block;
   width: 100%;
-  max-width: 80vw;
   max-height: 50vh;
   overflow: auto;
   overflow: overlay; /* Chromium overlay scrollbars */
@@ -3102,13 +2958,9 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
   width: 100%;
 }
 
-/* Show button bar when hovering cell-outer (text container). Use :global() so selector works across
-   DataTable/VirtualScroller component boundaries. Use !important to override
-   HoverButtonBar's default opacity:0 (child component styles can win cascade order). */
-:global(.cell-outer:hover .cell-button-bar),
-:global(.cell-outer:hover .hover-button-bar) {
-  opacity: 1 !important;
-  transition-delay: 300ms;
+/* Mount the floating bar only after the hover delay has elapsed. */
+.cell-outer > :deep(.cell-button-bar) {
+  opacity: 1;
   pointer-events: auto;
 }
 

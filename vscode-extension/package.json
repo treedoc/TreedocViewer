@@ -2,7 +2,7 @@
   "name": "treedoc-viewer-vscode",
   "displayName": "TreeDoc Viewer",
   "description": "View JSON, YAML, XML, CSV, TSV, and other files with the TreeDoc Viewer with Tree and Table which supports powerful features like column extensions, column filtering, aggregation, and more.",
-  "version": "0.0.37",
+  "version": "0.3.0",
   "publisher": "treedoc",
   "icon": "images/favicon_256.png",
   "repository": {
@@ -95,7 +95,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.7",
-    "@vscode/vsce": "^3.2.1",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "~6.0.3",
     "vite": "^8.0.14",
     "vue-tsc": "^3.3.1"
