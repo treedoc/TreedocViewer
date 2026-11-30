@@ -401,6 +401,73 @@ export function detectNumericColumns(data: TableRow[], columns: TableColumn[]): 
   return numericColumns
 }
 
+const INTERNAL_TABLE_COLUMNS = new Set(['#', '@key', '__node'])
+const VALUE_COLUMN_SAMPLE_LIMIT = 5000
+const ENUM_MAX_CARDINALITY = 4
+const ENUM_MAX_CARDINALITY_RATIO = 0.25
+
+/**
+ * Auto-detect the best default value column for charts:
+ * picks the non-timestamp numeric column with the largest cardinality while
+ * avoiding constant or low-cardinality integer enum columns.
+ */
+export function detectDefaultValueColumn(
+  data: TableRow[],
+  columns: TableColumn[],
+  excludedColumns?: string[],
+): string | null {
+  if (data.length === 0 || columns.length === 0) return null
+
+  const excluded = new Set(excludedColumns ?? detectTimeColumns(data, columns))
+  const visibleFields = new Set(columns.filter(col => col.visible !== false).map(col => col.field))
+  const candidates = detectNumericColumns(data, columns).filter(
+    field => !INTERNAL_TABLE_COLUMNS.has(field) && !excluded.has(field) && visibleFields.has(field),
+  )
+  if (candidates.length === 0) return null
+
+  const sampleIndices: number[] = []
+  if (data.length <= VALUE_COLUMN_SAMPLE_LIMIT) {
+    for (let i = 0; i < data.length; i++) sampleIndices.push(i)
+  } else {
+    const stride = data.length / VALUE_COLUMN_SAMPLE_LIMIT
+    for (let i = 0; i < VALUE_COLUMN_SAMPLE_LIMIT; i++) {
+      sampleIndices.push(Math.floor(i * stride))
+    }
+  }
+
+  let bestField: string | null = null
+  let bestCardinality = 0
+
+  for (const field of candidates) {
+    const uniqueValues = new Set<number>()
+    let nonNullCount = 0
+    let hasNonInteger = false
+
+    for (const index of sampleIndices) {
+      const raw = getCellAnyValue(data[index], field)
+      if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') continue
+      const num = typeof raw === 'number' ? raw : Number(raw)
+      if (!Number.isFinite(num)) continue
+      nonNullCount++
+      uniqueValues.add(num)
+      if (!Number.isInteger(num)) hasNonInteger = true
+    }
+
+    const cardinality = uniqueValues.size
+    if (nonNullCount === 0 || cardinality <= 1) continue
+    if (!hasNonInteger && cardinality <= ENUM_MAX_CARDINALITY && cardinality / nonNullCount <= ENUM_MAX_CARDINALITY_RATIO) {
+      continue
+    }
+
+    if (cardinality > bestCardinality) {
+      bestCardinality = cardinality
+      bestField = field
+    }
+  }
+
+  return bestField
+}
+
 /**
  * Detect columns suitable for grouping (with limited unique values)
  */

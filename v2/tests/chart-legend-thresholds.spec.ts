@@ -32,19 +32,19 @@ test('legend defaults, column picker, hover hide and uncluttered tooltip', async
   await expect(page.getByRole('table', { name: 'Thresholds' })).toContainText('Commitment');
   await expect(page.getByRole('table', { name: 'Thresholds' })).toContainText('60');
 
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await page.getByLabel('Increase', { exact: true }).check();
   await page.getByLabel('region', { exact: true }).check();
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await expect(headers).toHaveText(['', '', 'region', 'model', 'Max', 'Last', 'Increase']);
   await expect(legend.locator('tbody tr').first().locator('td').last()).toHaveText('40');
 
   await headers.filter({ hasText: /^Last$/ }).hover();
   await page.locator('.legend-filter-popover .hide-column-btn').click();
   await expect(headers).toHaveText(['', '', 'region', 'model', 'Max', 'Increase']);
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await page.getByLabel('Last', { exact: true }).check();
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await expect(headers).toHaveText(['', '', 'region', 'model', 'Max', 'Last', 'Increase']);
 
   await expect(page.locator('.legend-column-picker')).not.toBeVisible();
@@ -86,14 +86,14 @@ test('pie legend supports hide and restore without changing slices', async ({ pa
   await headers.filter({ hasText: /^cost$/ }).hover();
   await page.locator('.legend-filter-popover .hide-column-btn').click();
   await expect(headers).toHaveText(['', '', 'model']);
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await page.getByRole('checkbox', { name: 'cost', exact: true }).check();
   await expect(headers).toHaveText(['', '', 'model', 'cost']);
 });
 
 test('threshold editor adds, updates, validates and removes entries', async ({ page }) => {
   await openChart(page);
-  const settings = page.getByRole('button', { name: 'Legend settings', exact: true });
+  const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
   await settings.click();
   await page.getByRole('button', { name: 'Add threshold', exact: true }).click();
   await page.getByLabel('Threshold 3 name', { exact: true }).fill('Target');
@@ -102,23 +102,23 @@ test('threshold editor adds, updates, validates and removes entries', async ({ p
   await page.getByRole('textbox', { name: 'Hex color', exact: true }).fill('00aa44');
   await page.getByRole('textbox', { name: 'Hex color', exact: true }).press('Escape');
   await expect(page.locator('.chart-color-picker')).not.toBeVisible();
-  await page.getByRole('button', { name: 'Apply thresholds', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
   const thresholds = page.getByRole('table', { name: 'Thresholds' });
   await expect(thresholds.locator('tbody tr')).toHaveCount(3);
   await expect(thresholds).toContainText('Target');
   await expect(page.getByRole('button', { name: 'Change color for Target', exact: true })).toHaveCSS('background-color', 'rgb(0, 170, 68)');
   await settings.click();
   await page.getByLabel('Threshold 3 name', { exact: true }).fill('');
-  await page.getByRole('button', { name: 'Apply thresholds', exact: true }).click();
-  await expect(page.locator('.legend-settings [role=alert]')).toContainText('Each threshold needs');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.locator('.chart-settings [role=alert]')).toContainText('Each threshold needs');
   await page.getByLabel('Threshold 3 name', { exact: true }).fill('New target');
   await page.getByLabel('Threshold 3 value', { exact: true }).fill('57');
-  await page.getByRole('button', { name: 'Apply thresholds', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(thresholds).toContainText('New target');
   await expect(thresholds).toContainText('57');
   await settings.click();
   await page.getByRole('button', { name: 'Remove threshold 3', exact: true }).click();
-  await page.getByRole('button', { name: 'Apply thresholds', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(thresholds.locator('tbody tr')).toHaveCount(2);
 });
 
@@ -136,7 +136,7 @@ test('series and threshold swatches open color pickers and update immediately', 
   await expect(threshold).toHaveCSS('background-color', 'rgb(255, 0, 170)');
   await page.getByRole('textbox', { name: 'Hex color', exact: true }).press('Escape');
   await expect(page.locator('.chart-color-picker')).not.toBeVisible();
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Change color for threshold 1', exact: true })).toHaveCSS('background-color', 'rgb(255, 0, 170)');
   await page.waitForTimeout(250);
   await page.screenshot({ path: '/tmp/treedoc-legend-settings.png', fullPage: true });
@@ -172,9 +172,9 @@ test('threshold visibility can be toggled from legend and settings while preserv
   await thresholds.getByRole('button', { name: 'Hide threshold High', exact: true }).click();
   await expect(thresholds.locator('tbody tr')).toHaveCount(2);
   await expect(thresholds.locator('tbody tr.hidden')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Legend settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
   await page.getByRole('button', { name: 'Show threshold 1', exact: true }).click();
-  await page.getByRole('button', { name: 'Apply thresholds', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(thresholds.getByRole('button', { name: 'Hide threshold Commitment', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(thresholds.locator('tbody tr.hidden')).toHaveCount(1);
   await thresholds.getByRole('button', { name: 'Show threshold High', exact: true }).click();
@@ -239,3 +239,88 @@ async function renderedSeriesColors(canvas: any, key: string) {
       elements: [...new Set(meta.data.map((point: any) => point.options.backgroundColor))] };
   }, key);
 }
+
+async function getValueAxisRange(canvas: any) {
+  return canvas.evaluate((element: any) => {
+    const chart = element.__vueParentComponent.exposed.chart.value;
+    return { min: chart.scales.y1?.min, max: chart.scales.y1?.max };
+  });
+}
+
+test('value axis defaults to dynamic range and supports custom min/max in Chart settings', async ({ page }) => {
+  const spo2Data = [
+    { ts: '2026-10-01T00:00:00Z', spo2: 92 },
+    { ts: '2026-10-01T01:00:00Z', spo2: 95 },
+    { ts: '2026-10-01T02:00:00Z', spo2: 97 },
+    { ts: '2026-10-01T03:00:00Z', spo2: 98 },
+  ];
+  await page.goto('/?' + new URLSearchParams({
+    data: JSON.stringify(spo2Data),
+    option: JSON.stringify({
+      maxPane: 'table',
+      globalRule: {
+        chartState: {
+          showStatus: 'maximized',
+          timeColumn: 'ts',
+          valueColumns: ['spo2'],
+          bucketSize: 'hour',
+          showCount: false,
+          valueAgg: 'avg',
+          thresholds: [{ name: 'Low', value: 90, color: '#f59e0b' }],
+        },
+      },
+    }),
+  }));
+  const canvas = page.locator('.time-series-chart canvas').first();
+  await expect(canvas).toBeVisible();
+
+  // Dynamic default with threshold at 90 stays near 90..98 rather than dropping to 0.
+  await expect.poll(() => getValueAxisRange(canvas)).toEqual({ min: 90, max: 98 });
+
+  // Custom min/max validation and application via Chart settings.
+  const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
+  await settings.click();
+  await page.getByLabel('Value axis min', { exact: true }).fill('100');
+  await page.getByLabel('Value axis max', { exact: true }).fill('80');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.locator('.chart-settings [role=alert]')).toContainText('min must be less than max');
+
+  await page.getByLabel('Value axis min', { exact: true }).fill('80');
+  await page.getByLabel('Value axis max', { exact: true }).fill('100');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => getValueAxisRange(canvas)).toEqual({ min: 80, max: 100 });
+
+  // Resetting to Auto returns to dynamic scaling.
+  await settings.click();
+  await page.getByRole('button', { name: 'Auto', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => getValueAxisRange(canvas)).toEqual({ min: 90, max: 98 });
+});
+
+test('auto-detects high-cardinality non-timestamp numeric value column when unspecified', async ({ page }) => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    timestamp: 1790813760 + i * 60,
+    status_code: [200, 404, 500][i % 3],
+    steps: 40 + (i * 5) % 35,
+    device_sid: 2198543224,
+  }));
+  await page.goto('/?' + new URLSearchParams({
+    data: JSON.stringify(rows),
+    option: JSON.stringify({
+      maxPane: 'table',
+      globalRule: {
+        chartState: {
+          showStatus: 'maximized',
+          showCount: false,
+        },
+      },
+    }),
+  }));
+  const canvas = page.locator('.time-series-chart canvas').first();
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.control-group').filter({ hasText: 'Values:' })).toContainText('steps');
+  // Dynamic value axis range stays above 0 for steps (40..74).
+  const range = await getValueAxisRange(canvas);
+  expect(range.min).toBeGreaterThanOrEqual(35);
+  expect(range.max).toBeLessThanOrEqual(80);
+});

@@ -123,6 +123,8 @@ export interface ChartState {
   stacked?: boolean
   barChart?: boolean
   valueAgg?: 'avg' | 'sum' | 'max'
+  valueAxisMin?: number | null
+  valueAxisMax?: number | null
   showPieCharts?: boolean
   pieChartsPerRow?: number
   timeSelectionStart?: number | null

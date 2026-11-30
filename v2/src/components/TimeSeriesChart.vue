@@ -25,12 +25,12 @@ import {
 } from 'chart.js'
 import 'chartjs-adapter-date-fns'
 import type { TableRow, TableColumn, TimeBucket } from '@/utils/TableUtil'
-import { detectTimeColumns, detectNumericColumns, detectGroupableColumns, detectBucketSize, detectColumnDateFormat } from '@/utils/TableUtil'
+import { detectTimeColumns, detectNumericColumns, detectDefaultValueColumn, detectGroupableColumns, detectBucketSize, detectColumnDateFormat } from '@/utils/TableUtil'
 import { formatDateLikeOriginal, formatLocalTooltipDateTime, tryParseDate } from '@/utils/DateUtil'
 import { getHtmlTooltipPosition, getTooltipDatasetLabel } from '@/utils/ChartTooltipUtil'
 import { getAdapterDaySpans, getAdapterGridTicks, isTimeUnitFinerThanDay, type ChartCalendarAdapter, type ChartTimeUnit } from '@/utils/ChartTimeGridUtil'
 import { thresholdBands } from '@/utils/ChartThresholdUtil'
-import ChartLegendConfig from './ChartLegendConfig.vue'
+import ChartSettings from './ChartSettings.vue'
 import ChartColorPicker from './ChartColorPicker.vue'
 import { summarizeChartValues } from '@/utils/ChartLegendUtil'
 import Select from 'primevue/select'
@@ -97,6 +97,8 @@ const props = defineProps<{
   stackedModel?: boolean
   barChartModel?: boolean
   valueAggModel?: ValueAggregation
+  valueAxisMinModel?: number | null
+  valueAxisMaxModel?: number | null
   showPieChartsModel?: boolean
   pieChartsPerRowModel?: number
   timeSelectionStartModel?: number | null
@@ -123,6 +125,8 @@ const emit = defineEmits<{
   'update:stacked': [value: boolean]
   'update:barChart': [value: boolean]
   'update:valueAgg': [value: ValueAggregation]
+  'update:valueAxisMin': [value: number | null]
+  'update:valueAxisMax': [value: number | null]
   'update:showPieCharts': [value: boolean]
   'update:pieChartsPerRow': [value: number]
   'update:chartHeight': [value: number]
@@ -323,6 +327,7 @@ const LEGEND_COLUMN_MIN_WIDTHS: Record<string, number> = {
 // State - use props if provided, otherwise use local state
 const timeColumn = ref<string>(props.timeColumnModel || '')
 const valueColumns = ref<string[]>(props.valueColumnsModel ? [...props.valueColumnsModel] : [])
+const autoDetectValueColumn = ref(props.valueColumnsModel === undefined)
 const groupColumns = ref<string[]>(props.groupColumnsModel ? [...props.groupColumnsModel] : [])
 const effectiveValueColumns = ref<string[]>([...valueColumns.value])
 const effectiveGroupColumns = ref<string[]>([...groupColumns.value])
@@ -331,6 +336,8 @@ const showValueSum = ref(props.showValueSumModel ?? false)
 const stacked = ref(props.stackedModel ?? false)
 const barChart = ref(props.barChartModel ?? false)
 const valueAgg = ref<ValueAggregation>(props.valueAggModel ?? 'sum')
+const valueAxisMin = ref<number | null>(typeof props.valueAxisMinModel === 'number' && Number.isFinite(props.valueAxisMinModel) ? props.valueAxisMinModel : null)
+const valueAxisMax = ref<number | null>(typeof props.valueAxisMaxModel === 'number' && Number.isFinite(props.valueAxisMaxModel) ? props.valueAxisMaxModel : null)
 const showPieCharts = ref(props.showPieChartsModel ?? false)
 const pieChartsPerRow = ref(props.pieChartsPerRowModel ?? 3)
 const bucketSize = ref<TimeBucket>(props.bucketSizeModel || 'minute')
@@ -499,6 +506,8 @@ watch(barChart, (val) => {
   emit('update:barChart', val)
 })
 watch(valueAgg, (val) => emit('update:valueAgg', val))
+watch(valueAxisMin, (val) => emit('update:valueAxisMin', val))
+watch(valueAxisMax, (val) => emit('update:valueAxisMax', val))
 watch(showPieCharts, (val) => emit('update:showPieCharts', val))
 watch(pieChartsPerRow, (val) => emit('update:pieChartsPerRow', val))
 watch(() => props.showStatusModel, (val) => {
@@ -509,8 +518,13 @@ watch(() => props.timeColumnModel, (val) => {
   if (timeColumn.value !== next) timeColumn.value = next
 })
 watch(() => props.valueColumnsModel, (val) => {
+  if (val === undefined) {
+    autoDetectValueColumn.value = true
+    return
+  }
+  autoDetectValueColumn.value = false
   if (!sameStringArray(valueColumns.value, val)) {
-    valueColumns.value = val ? [...val] : []
+    valueColumns.value = [...val]
     applyEffectiveColumnsImmediately()
   }
 }, { deep: true })
@@ -550,6 +564,14 @@ watch(() => props.barChartModel, (val) => {
 watch(() => props.valueAggModel, (val) => {
   const next = val ?? 'sum'
   if (valueAgg.value !== next) valueAgg.value = next
+})
+watch(() => props.valueAxisMinModel, (val) => {
+  const next = typeof val === 'number' && Number.isFinite(val) ? val : null
+  if (valueAxisMin.value !== next) valueAxisMin.value = next
+})
+watch(() => props.valueAxisMaxModel, (val) => {
+  const next = typeof val === 'number' && Number.isFinite(val) ? val : null
+  if (valueAxisMax.value !== next) valueAxisMax.value = next
 })
 watch(() => props.showPieChartsModel, (val) => {
   const next = val ?? false
@@ -687,6 +709,20 @@ const pieGridStyle = computed(() => ({
 watch(timeColumns, (cols) => {
   if (cols.length > 0 && !timeColumn.value) {
     timeColumn.value = cols[0]
+  }
+}, { immediate: true })
+
+const defaultValueColumn = computed(() => {
+  const excluded = timeColumn.value ? [...timeColumns.value, timeColumn.value] : timeColumns.value
+  return detectDefaultValueColumn(props.data, props.columns, excluded)
+})
+
+// Auto-detect default value column when not specified
+watch([autoDetectValueColumn, defaultValueColumn], ([shouldAutoDetect, detected]) => {
+  if (shouldAutoDetect && valueColumns.value.length === 0 && detected) {
+    autoDetectValueColumn.value = false
+    valueColumns.value = [detected]
+    applyEffectiveColumnsImmediately()
   }
 }, { immediate: true })
 
@@ -2007,9 +2043,22 @@ const chartOptions = computed<ChartOptions<'bar'>>(() => {
   }
   
   if (effectiveValueColumns.value.length > 0) {
-    (options.scales as any).y1 = {
-      suggestedMax: activeThresholds.value.length ? Math.max(...activeThresholds.value.map(t => t.value + Math.abs(t.value) * 0.05 + 1)) : undefined,
-      suggestedMin: activeThresholds.value.length ? Math.min(0, ...activeThresholds.value.map(t => t.value)) : undefined,
+    const hasCustomMin = typeof valueAxisMin.value === 'number' && Number.isFinite(valueAxisMin.value)
+    const hasCustomMax = typeof valueAxisMax.value === 'number' && Number.isFinite(valueAxisMax.value)
+    ;(options.scales as any).y1 = {
+      beginAtZero: isValueStacked,
+      min: hasCustomMin ? valueAxisMin.value : undefined,
+      max: hasCustomMax ? valueAxisMax.value : undefined,
+      suggestedMax: hasCustomMax
+        ? undefined
+        : activeThresholds.value.length
+          ? Math.max(...activeThresholds.value.map(t => t.value + Math.abs(t.value) * 0.05 + 1))
+          : undefined,
+      suggestedMin: hasCustomMin
+        ? undefined
+        : activeThresholds.value.length
+          ? Math.min(...activeThresholds.value.map(t => t.value))
+          : undefined,
       type: 'linear',
       display: true,
       position: 'right',
@@ -2083,6 +2132,7 @@ function updateGroupColumns(value: string[] | null) {
 }
 
 function updateValueColumns(value: string[] | null) {
+  autoDetectValueColumn.value = false
   scheduleChartAction(() => {
     valueColumns.value = value ? [...value] : []
   })
@@ -2555,9 +2605,12 @@ onMounted(() => {
       </div>
 
       <div class="chart-actions">
-        <ChartLegendConfig :columns="legendColumnOptions" :selected-columns="selectedLegendColumns"
-          :thresholds="props.thresholds ?? []" @update:columns="selectedLegendColumns = $event"
-          @update:thresholds="emit('update:thresholds', $event)" />
+        <ChartSettings :columns="legendColumnOptions" :selected-columns="selectedLegendColumns"
+          :thresholds="props.thresholds ?? []" :value-axis-min="valueAxisMin" :value-axis-max="valueAxisMax"
+          @update:columns="selectedLegendColumns = $event"
+          @update:thresholds="emit('update:thresholds', $event)"
+          @update:value-axis-min="valueAxisMin = $event"
+          @update:value-axis-max="valueAxisMax = $event" />
         <Button
           :icon="isMaximized ? 'pi pi-window-minimize' : 'pi pi-window-maximize'"
           text

@@ -156,7 +156,7 @@ const rows = ref(100)
 
 // Chart state (lifted up to survive fullscreen toggle)
 const chartTimeColumn = ref('')
-const chartValueColumns = ref<string[]>([])
+const chartValueColumns = ref<string[] | undefined>(undefined)
 const chartGroupColumns = ref<string[]>([])
 const chartBucketSize = ref<import('@/utils/TableUtil').TimeBucket>('minute')
 const chartHiddenGroups = ref<Set<string>>(new Set())
@@ -165,6 +165,8 @@ const chartShowValueSum = ref(false)
 const chartStacked = ref(false)
 const chartBarChart = ref(false)
 const chartValueAgg = ref<'avg' | 'sum' | 'max'>('sum')
+const chartValueAxisMin = ref<number | null>(null)
+const chartValueAxisMax = ref<number | null>(null)
 const chartShowPieCharts = ref(false)
 const chartPieChartsPerRow = ref(3)
 const chartTimeSelectionStart = ref<number | null>(null)
@@ -460,7 +462,7 @@ function applyChartState(cs: ChartState) {
   chartThresholds.value = cs.thresholds ?? []
   chartLegendColumns.value = cs.legendColumns
   chartTimeColumn.value = cs.timeColumn ?? ''
-  chartValueColumns.value = cs.valueColumns ?? []
+  chartValueColumns.value = cs.valueColumns ? [...cs.valueColumns] : undefined
   chartGroupColumns.value = cs.groupColumns ?? []
   chartBucketSize.value = (cs.bucketSize as import('@/utils/TableUtil').TimeBucket) ?? 'minute'
   chartHiddenGroups.value = new Set(cs.hiddenGroups ?? [])
@@ -470,6 +472,8 @@ function applyChartState(cs: ChartState) {
   chartBarChart.value = cs.barChart ?? false
   if (chartStacked.value) chartShowValueSum.value = false
   chartValueAgg.value = cs.valueAgg ?? 'sum'
+  chartValueAxisMin.value = typeof cs.valueAxisMin === 'number' && Number.isFinite(cs.valueAxisMin) ? cs.valueAxisMin : null
+  chartValueAxisMax.value = typeof cs.valueAxisMax === 'number' && Number.isFinite(cs.valueAxisMax) ? cs.valueAxisMax : null
   chartShowPieCharts.value = cs.showPieCharts ?? false
   chartPieChartsPerRow.value = cs.pieChartsPerRow ?? 3
   chartTimeSelectionStart.value = cs.timeSelectionStart ?? null
@@ -1926,6 +1930,8 @@ function saveCurrentTableState() {
         stacked: chartStacked.value,
         barChart: chartBarChart.value,
         valueAgg: chartValueAgg.value,
+        valueAxisMin: chartValueAxisMin.value,
+        valueAxisMax: chartValueAxisMax.value,
         showPieCharts: chartShowPieCharts.value,
         pieChartsPerRow: chartPieChartsPerRow.value,
         timeSelectionStart: chartTimeSelectionStart.value,
@@ -2287,6 +2293,8 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
       :stacked-model="chartStacked"
       :bar-chart-model="chartBarChart"
       :value-agg-model="chartValueAgg"
+      :value-axis-min-model="chartValueAxisMin"
+      :value-axis-max-model="chartValueAxisMax"
       :show-pie-charts-model="chartShowPieCharts"
       :pie-charts-per-row-model="chartPieChartsPerRow"
       :time-selection-start-model="chartTimeSelectionStart"
@@ -2303,6 +2311,8 @@ const whiteSpaceStyle = computed(() => (textWrap.value ? 'pre-wrap' : 'pre'))
       @update:stacked="chartStacked = $event"
       @update:bar-chart="chartBarChart = $event"
       @update:value-agg="chartValueAgg = $event"
+      @update:value-axis-min="chartValueAxisMin = $event"
+      @update:value-axis-max="chartValueAxisMax = $event"
       @update:show-pie-charts="chartShowPieCharts = $event"
       @update:pie-charts-per-row="chartPieChartsPerRow = $event"
       @update:chart-height="chartHeight = clampChartHeight($event)"

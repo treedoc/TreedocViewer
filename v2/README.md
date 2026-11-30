@@ -301,16 +301,23 @@ restore it. Column choices survive chart remounts and can be supplied as
 `chartState.legendColumns` (`name`, `group:0`, `group:1`, `max`, `last`, `mean`,
 `increase`; pie metrics use their `pie:*` keys).
 
-The **Legend settings** toolbar popup also adds, edits and removes threshold
-entries. **Apply thresholds** validates names and numeric values before updating
-the chart; existing date bounds and unit guards are retained. Click any series,
+The **Chart settings** toolbar popup configures legend columns, value axis
+min/max bounds, and threshold entries. The value axis defaults to dynamically
+scaling to the values (and active thresholds) in the visible range; leave
+**Min** or **Max** blank for **Auto**, or supply explicit numbers (persisted as
+`chartState.valueAxisMin` / `chartState.valueAxisMax`). **Apply** validates
+axis bounds (`min < max`) as well as threshold names and numeric values before
+updating the chart; existing date bounds and unit guards are retained. When
+`chartState.valueColumns` is not specified, the chart automatically selects the
+non-timestamp numeric column with the largest cardinality while avoiding
+constant or low-cardinality integer enum columns. Click any series,
 pie-slice or threshold color swatch to open the color selector, with a hex input
 for exact colors. Colors update immediately and persist in chart state
 (`seriesColors` maps stable series keys to CSS colors). These viewer edits do not
 change the upstream Azure plan configuration. Bar charts automatically size bars
 to occupy available category space, leaving a small gap between neighboring bars.
 
-Each threshold has an eye toggle in its legend row and in Legend settings. Hidden
+Each threshold has an eye toggle in its legend row and in Chart settings. Hidden
 thresholds retain their name, color, value, bounds and guards, and remain listed
 so they can be shown again. Hiding a threshold removes its line, band and axis
 range contribution. Visibility persists as `thresholds[].visible` (default true).
